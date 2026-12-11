@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: kyrro-edge
+    runtime: node
+    plan: free
+    buildCommand: "echo no build"
+    startCommand: "node server.js"
+    autoDeploy: true
+    envVars:
+      - key: KYRRO_PAYLOAD_KEY
+        sync: false
+      - key: KYRRO_KEYS
+        sync: false
+      - key: KYRRO_ADMIN_TOKEN
+        sync: false
+      - key: KYRRO_REQUIRE_HWID
+        value: "1"
