@@ -1,5 +1,7 @@
 const crypto = require("crypto");
 
+const MARKER = "local function _b";
+
 const LUA_HELPERS = [
   "local function _b(d)",
   " local t='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'",
@@ -15,6 +17,15 @@ const LUA_HELPERS = [
   " for q=1,#d do x=(x+1)%256 y=(y+s[x])%256 s[x],s[y]=s[y],s[x]",
   "  o[q]=string.char(bit32.bxor(d:byte(q), s[(s[x]+s[y])%256])) end",
   " return table.concat(o) end",
+].join("\n");
+
+const HW_FN = [
+  "local function _hw()",
+  " local ok,v=pcall(function()",
+  "  if gethwid then return gethwid() end",
+  "  if get_hwid then return get_hwid() end",
+  '  return game:GetService("RbxAnalyticsService"):GetClientId() end)',
+  ' return ok and tostring(v) or "" end',
 ].join("\n");
 
 function luaStr(buf) {
@@ -42,36 +53,42 @@ function rc4(keyBuf, dataBuf) {
   return out;
 }
 
-function hwidGuardLua(hwid) {
-  const safe = String(hwid).replace(/["\\\n\r]/g, "");
-  return [
-    "local function _hw()",
-    " local ok,v=pcall(function()",
-    "  if gethwid then return gethwid() end",
-    "  if get_hwid then return get_hwid() end",
-    '  return game:GetService("RbxAnalyticsService"):GetClientId() end)',
-    ' return ok and tostring(v) or "" end',
-    'if _hw()~="' + safe + '" then',
-    ' warn("[Project Kyrro] This copy is locked to another device.")',
-    " return end",
-  ].join("\n");
+function deriveKey(salt, hwid) {
+  if (!hwid) return Buffer.from(salt);
+  const h = Buffer.from(String(hwid), "utf8");
+  const k = Buffer.alloc(salt.length);
+  for (let i = 0; i < salt.length; i++) k[i] = salt[i] ^ h[i % h.length];
+  return k;
 }
 
 function wrap(sourceStr, opts) {
   opts = opts || {};
   const keyLen = opts.keyLen || 32;
   const src = Buffer.from(sourceStr, "utf8");
-  const key = crypto.randomBytes(keyLen);
-  const enc = rc4(key, src).toString("base64");
-  const guard = opts.hwid ? hwidGuardLua(opts.hwid) + "\n" : "";
-  return (
-    LUA_HELPERS +
-    "\n" +
-    guard +
-    "return (loadstring or load)(_r(" +
-    luaStr(key) +
-    ',_b("' + enc + '")))()'
-  );
+  const salt = crypto.randomBytes(keyLen);
+  const effKey = deriveKey(salt, opts.hwid);
+  const enc = rc4(effKey, src).toString("base64");
+
+  if (!opts.hwid) {
+    return (
+      LUA_HELPERS +
+      "\nreturn (loadstring or load)(_r(" +
+      luaStr(salt) +
+      ',_b("' + enc + '")))()'
+    );
+  }
+
+  return [
+    LUA_HELPERS,
+    HW_FN,
+    "local _s=" + luaStr(salt),
+    "local _h=_hw()",
+    "local _k={} for i=1,#_s do _k[i]=string.char(bit32.bxor(_s:byte(i), _h:byte((i-1)%#_h+1))) end",
+    'local _src=_r(table.concat(_k),_b("' + enc + '"))',
+    'if _src:sub(1,' + MARKER.length + ')~="' + MARKER + '" then',
+    ' warn("[Project Kyrro] This copy is locked to another device.") return end',
+    "return (loadstring or load)(_src)()",
+  ].join("\n");
 }
 
-module.exports = { wrap, rc4, LUA_HELPERS, luaStr };
+module.exports = { wrap, rc4, deriveKey, LUA_HELPERS, luaStr, MARKER };
